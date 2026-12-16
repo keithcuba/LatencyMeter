@@ -1,0 +1,58 @@
+name: Release
+
+# Push a tag like v1.0.0 (or run it by hand) to build LatencyMeter.exe,
+# bundle the latest PresentMon console build, and publish the zip as a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to create, e.g. v1.0.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build
+        working-directory: src/LatencyMeter
+        run: dotnet publish -c Release -o ../../dist/LatencyMeter
+
+      - name: Add PresentMon
+        shell: bash
+        run: |
+          set -euo pipefail
+          url=$(gh api repos/GameTechDev/PresentMon/releases/latest \
+            --jq '[.assets[] | select(.name | test("^PresentMon-[0-9.]+-x64\\.exe$"))][0].browser_download_url')
+          test -n "$url"
+          mkdir -p dist/LatencyMeter/PresentMon
+          curl -fsSL "$url" -o "dist/LatencyMeter/PresentMon/$(basename "$url")"
+          lic=$(gh api repos/GameTechDev/PresentMon/license --jq .download_url)
+          curl -fsSL "$lic" -o dist/LatencyMeter/PresentMon/LICENSE.txt
+          cp README.md dist/LatencyMeter/README.md
+          ls -R dist
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/LatencyMeter -DestinationPath LatencyMeter-win-x64.zip
+
+      - name: Publish release
+        shell: bash
+        run: |
+          gh release create "$TAG" LatencyMeter-win-x64.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "LatencyMeter $TAG" \
+            --notes "Download **LatencyMeter-win-x64.zip**, unzip it, and run LatencyMeter.exe (64-bit Windows 10/11, nothing to install). Includes Intel PresentMon."
