@@ -9,6 +9,7 @@ static class Theme
     public static readonly Color Border = Color.FromArgb(44, 44, 50);
     public static readonly Color Text = Color.FromArgb(232, 232, 235);
     public static readonly Color Muted = Color.FromArgb(135, 135, 145);
+    public static readonly Color BarGray = Color.FromArgb(105, 105, 115);
     public static readonly Color Red = Color.FromArgb(226, 30, 44);
     public static readonly Color RedHover = Color.FromArgb(245, 55, 68);
     public static readonly Color RedDim = Color.FromArgb(92, 18, 24);
@@ -25,47 +26,81 @@ static class Theme
 }
 
 /// <summary>One stats row. Bar is 0..1 (NaN = no bar).</summary>
-sealed record StatRow(string Label, string Value = "", double Bar = double.NaN, bool Header = false, Color? ValueColor = null);
+sealed record StatRow(string Label, string Value = "", double Bar = double.NaN, bool Header = false,
+                      Color? ValueColor = null, Color? BarColor = null);
 
 /// <summary>
-/// Stats list: label, value, then a thin red bar. Columns are sized from the text itself,
-/// so labels and values are never cut off.
+/// Stats list in large, easy-to-read text: label, big value, and a bar only on rows that
+/// have one. Fonts are sized from the row height. With fitToHeight the rows grow to fill
+/// the panel (up to rowHeight), so the text is as large as the window allows.
 /// </summary>
 sealed class StatsPanel : Control
 {
+    const float HeaderFrac = 0.6f; // section headers are shorter than metric rows
+
     IReadOnlyList<StatRow> _rows = [];
     string _title = "";
-    readonly Font _bold, _small;
+    readonly int _maxRow, _minRow;
+    readonly bool _fit;
+    Font? _label, _value, _header, _tag;
+    int _fontRh = -1;
 
-    public StatsPanel()
+    /// <param name="rowHeight">Row height in logical pixels (the maximum when fitting).</param>
+    /// <param name="fitToHeight">Shrink rows (down to minRowHeight) so they all fit the panel.</param>
+    public StatsPanel(int rowHeight = 34, bool fitToHeight = false, int minRowHeight = 26)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Font = new Font("Segoe UI", 9f);
-        _bold = new Font("Segoe UI Semibold", 9f);
-        _small = new Font("Segoe UI Semibold", 7.5f);
+        _maxRow = rowHeight;
+        _minRow = Math.Min(minRowHeight, rowHeight);
+        _fit = fitToHeight;
         BackColor = Theme.Surface;
     }
 
-    int Pad => LogicalToDeviceUnits(10);
-    public int RowHeight => Font.Height + LogicalToDeviceUnits(8);
-    public int PreferredHeightFor(int rows) => (rows + 1) * RowHeight + 2;
+    int Pad => LogicalToDeviceUnits(14);
+
+    static float Units(IReadOnlyList<StatRow> rows) => 1 + rows.Sum(r => r.Header ? HeaderFrac : 1f);
+
+    int RowHeightFor(IReadOnlyList<StatRow> rows)
+    {
+        int max = LogicalToDeviceUnits(_maxRow);
+        if (!_fit) return max;
+        int fit = (int)((Height - 2) / Units(rows));
+        return Math.Clamp(fit, LogicalToDeviceUnits(_minRow), max);
+    }
+
+    public int PreferredHeightFor(IReadOnlyList<StatRow> rows) =>
+        (int)Math.Ceiling(Units(rows) * LogicalToDeviceUnits(_maxRow)) + 2;
+
+    void EnsureFonts(int rh)
+    {
+        if (rh == _fontRh && _label is not null) return;
+        DisposeFonts();
+        _fontRh = rh;
+        _label = new Font("Segoe UI", Math.Max(11f, rh * 0.40f), GraphicsUnit.Pixel);
+        _value = new Font("Segoe UI Semibold", Math.Max(12f, rh * 0.54f), GraphicsUnit.Pixel);
+        _header = new Font("Segoe UI Semibold", Math.Max(10f, rh * 0.27f), GraphicsUnit.Pixel);
+        _tag = new Font("Segoe UI Semibold", Math.Max(11f, rh * 0.36f), GraphicsUnit.Pixel);
+    }
 
     /// <summary>Width that fits every label and value plus a usable bar.</summary>
     public int PreferredWidthFor(IReadOnlyList<StatRow> rows)
     {
+        EnsureFonts(LogicalToDeviceUnits(_maxRow));
         var (labelW, valueW) = Columns(rows);
         int wide = rows.Where(r => r.Header || double.IsNaN(r.Bar))
-                       .Select(r => TextRenderer.MeasureText(r.Value, _bold).Width).DefaultIfEmpty(0).Max();
-        return Pad + labelW + Math.Max(valueW + LogicalToDeviceUnits(90), wide + Pad) + Pad;
+                       .Select(r => TextRenderer.MeasureText(r.Value, r.Header ? _header! : _value!).Width).DefaultIfEmpty(0).Max();
+        bool anyBar = rows.Any(r => !r.Header && !double.IsNaN(r.Bar));
+        int barMin = anyBar ? LogicalToDeviceUnits(110) : 0;
+        return Pad + labelW + Math.Max(valueW + barMin, wide + Pad) + Pad;
     }
 
     (int labelW, int valueW) Columns(IReadOnlyList<StatRow> rows)
     {
-        int labelW = rows.Where(r => !r.Header).Select(r => TextRenderer.MeasureText(r.Label, Font).Width)
-                         .DefaultIfEmpty(60).Max() + LogicalToDeviceUnits(14);
-        int valueW = rows.Where(r => !r.Header && !double.IsNaN(r.Bar)).Select(r => TextRenderer.MeasureText(r.Value, _bold).Width)
-                         .DefaultIfEmpty(40).Max() + LogicalToDeviceUnits(12);
+        int labelW = rows.Where(r => !r.Header).Select(r => TextRenderer.MeasureText(r.Label, _label!).Width)
+                         .DefaultIfEmpty(60).Max() + LogicalToDeviceUnits(20);
+        int valueW = rows.Where(r => !r.Header && !double.IsNaN(r.Bar)).Select(r => TextRenderer.MeasureText(r.Value, _value!).Width)
+                         .DefaultIfEmpty(40).Max() + LogicalToDeviceUnits(20);
         return (labelW, valueW);
     }
 
@@ -82,12 +117,14 @@ sealed class StatsPanel : Control
     {
         var g = e.Graphics;
         g.Clear(Theme.Surface);
-        int rh = RowHeight, pad = Pad;
+        int rh = RowHeightFor(_rows), pad = Pad;
+        int hh = (int)(rh * HeaderFrac);
+        EnsureFonts(rh);
         var (labelW, valueW) = Columns(_rows);
         int valueX = pad + labelW;
         int barX = valueX + valueW;
         int barW = Math.Max(0, Width - barX - pad);
-        int barH = Math.Max(4, LogicalToDeviceUnits(6));
+        int barH = Math.Max(6, (int)(rh * 0.42f));
 
         using var border = new Pen(Theme.Border);
         using var red = new SolidBrush(Theme.Red);
@@ -96,47 +133,58 @@ sealed class StatsPanel : Control
         // Title: red pill with the status, like a "live" tag.
         if (_title.Length > 0)
         {
-            var size = TextRenderer.MeasureText(_title, _bold);
-            var tag = new Rectangle(pad - 4, (rh - size.Height) / 2 - 1, size.Width + 8, size.Height + 2);
+            var size = TextRenderer.MeasureText(_title, _tag!);
+            var tag = new Rectangle(pad - 6, (rh - size.Height) / 2 - 2, size.Width + 12, size.Height + 4);
             g.FillRectangle(_title == "IDLE" ? track : red, tag);
-            TextRenderer.DrawText(g, _title, _bold, tag, Color.White, Flags | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, _title, _tag!, tag, Color.White, Flags | TextFormatFlags.HorizontalCenter);
         }
         g.DrawLine(border, 0, rh - 1, Width, rh - 1);
 
-        for (int i = 0; i < _rows.Count; i++)
+        int y = rh;
+        foreach (var row in _rows)
         {
-            var row = _rows[i];
-            int y = (i + 1) * rh;
-
             if (row.Header)
             {
-                g.FillRectangle(track, 0, y, Width, rh);
-                TextRenderer.DrawText(g, row.Label, _small, new Rectangle(pad, y, labelW, rh), Theme.Red, Flags);
+                g.FillRectangle(track, 0, y, Width, hh);
+                TextRenderer.DrawText(g, row.Label, _header!, new Rectangle(pad, y, labelW, hh), Theme.Red, Flags);
                 if (row.Value.Length > 0)
-                    TextRenderer.DrawText(g, row.Value, _bold, new Rectangle(valueX, y, Width - valueX - pad, rh), Theme.Text, Flags);
+                    TextRenderer.DrawText(g, row.Value, _header!, new Rectangle(valueX, y, Width - valueX - pad, hh), Theme.Text, Flags);
+                g.DrawLine(border, 0, y + hh - 1, Width, y + hh - 1);
+                y += hh;
+                continue;
             }
-            else
+
+            TextRenderer.DrawText(g, row.Label, _label!, new Rectangle(pad, y, labelW, rh), Theme.Muted, Flags);
+            bool hasBar = !double.IsNaN(row.Bar);
+            int valueRight = hasBar ? valueW : Width - valueX - pad;
+            TextRenderer.DrawText(g, row.Value, _value!, new Rectangle(valueX, y, valueRight, rh), row.ValueColor ?? Theme.Text,
+                                  Flags | TextFormatFlags.EndEllipsis);
+            if (hasBar && barW > 8)
             {
-                TextRenderer.DrawText(g, row.Label, Font, new Rectangle(pad, y, labelW, rh), Theme.Muted, Flags);
-                bool hasBar = !double.IsNaN(row.Bar);
-                int valueRight = hasBar ? valueW : Width - valueX - pad;
-                TextRenderer.DrawText(g, row.Value, _bold, new Rectangle(valueX, y, valueRight, rh), row.ValueColor ?? Theme.Text, Flags);
-                if (hasBar && barW > 8)
+                int by = y + (rh - barH) / 2;
+                g.FillRectangle(track, barX, by, barW, barH);
+                int w = (int)(Math.Clamp(row.Bar, 0, 1) * barW);
+                if (w > 0)
                 {
-                    int by = y + (rh - barH) / 2;
-                    g.FillRectangle(track, barX, by, barW, barH);
-                    int w = (int)(Math.Clamp(row.Bar, 0, 1) * barW);
-                    if (w > 0) g.FillRectangle(red, barX, by, w, barH);
+                    using var fill = new SolidBrush(row.BarColor ?? Theme.Red);
+                    g.FillRectangle(fill, barX, by, w, barH);
                 }
             }
             g.DrawLine(border, 0, y + rh - 1, Width, y + rh - 1);
+            y += rh;
         }
         g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
     }
 
+    void DisposeFonts()
+    {
+        _label?.Dispose(); _value?.Dispose(); _header?.Dispose(); _tag?.Dispose();
+        _label = _value = _header = _tag = null;
+    }
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _bold.Dispose(); _small.Dispose(); }
+        if (disposing) DisposeFonts();
         base.Dispose(disposing);
     }
 }

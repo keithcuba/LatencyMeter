@@ -9,7 +9,8 @@ sealed record SystemSample(
     double AvgGHz,
     double MaxGHz,
     double[] CoreGHz,
-    double[] CoreUsagePct);
+    double[] CoreUsagePct,
+    double GpuMHz);        // graphics clock now (NVIDIA via NVML; NaN elsewhere)
 
 /// <summary>
 /// Samples GPU usage and per-core CPU clocks once a second from Windows performance
@@ -22,6 +23,7 @@ sealed class SystemMonitor : IDisposable
     readonly IntPtr _gpu, _perf, _util, _baseFreq;
     readonly System.Threading.Timer? _timer;
     SystemSample? _latest;
+    readonly Nvml _nvml = new();
 
     public SystemSample? Latest => Volatile.Read(ref _latest);
 
@@ -76,7 +78,7 @@ sealed class SystemMonitor : IDisposable
                 gpu, total, busiest,
                 cores.Length > 0 ? cores.Average() : double.NaN,
                 cores.Length > 0 ? cores.Max() : double.NaN,
-                cores, coreUsage));
+                cores, coreUsage, _nvml.GraphicsMHz()));
         }
         catch { }
         finally { Monitor.Exit(_lock); }
@@ -126,7 +128,11 @@ sealed class SystemMonitor : IDisposable
     public void Dispose()
     {
         _timer?.Dispose();
-        lock (_lock) if (_query != IntPtr.Zero) PdhCloseQuery(_query);
+        lock (_lock)
+        {
+            if (_query != IntPtr.Zero) PdhCloseQuery(_query);
+            _nvml.Dispose();
+        }
     }
 
     const uint PDH_FMT_DOUBLE = 0x00000200;
@@ -143,4 +149,47 @@ sealed class SystemMonitor : IDisposable
     static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint format, ref uint bufferSize, out uint itemCount, IntPtr itemBuffer);
     [DllImport("pdh.dll")]
     static extern uint PdhCloseQuery(IntPtr query);
+}
+
+/// <summary>
+/// NVIDIA's management library (nvml.dll ships with the driver). Loaded only if present,
+/// so other GPUs just report no clock.
+/// </summary>
+sealed unsafe class Nvml : IDisposable
+{
+    readonly IntPtr _lib;
+    readonly IntPtr _device;
+    readonly delegate* unmanaged<IntPtr, int, uint*, int> _getClock;
+    readonly delegate* unmanaged<int> _shutdown;
+
+    public Nvml()
+    {
+        try
+        {
+            string path = Path.Combine(Environment.SystemDirectory, "nvml.dll");
+            if (!NativeLibrary.TryLoad(path, out _lib) && !NativeLibrary.TryLoad("nvml.dll", out _lib)) return;
+            var init = (delegate* unmanaged<int>)NativeLibrary.GetExport(_lib, "nvmlInit_v2");
+            var byIndex = (delegate* unmanaged<uint, IntPtr*, int>)NativeLibrary.GetExport(_lib, "nvmlDeviceGetHandleByIndex_v2");
+            _getClock = (delegate* unmanaged<IntPtr, int, uint*, int>)NativeLibrary.GetExport(_lib, "nvmlDeviceGetClockInfo");
+            _shutdown = (delegate* unmanaged<int>)NativeLibrary.GetExport(_lib, "nvmlShutdown");
+            if (init() != 0) { _getClock = null; return; }
+            IntPtr dev;
+            if (byIndex(0, &dev) != 0) { _getClock = null; return; }
+            _device = dev;
+        }
+        catch { _getClock = null; }
+    }
+
+    /// <summary>Current graphics clock in MHz, or NaN.</summary>
+    public double GraphicsMHz()
+    {
+        if (_getClock == null || _device == IntPtr.Zero) return double.NaN;
+        uint mhz;
+        return _getClock(_device, 0 /* NVML_CLOCK_GRAPHICS */, &mhz) == 0 ? mhz : double.NaN;
+    }
+
+    public void Dispose()
+    {
+        try { if (_device != IntPtr.Zero && _shutdown != null) _shutdown(); } catch { }
+    }
 }

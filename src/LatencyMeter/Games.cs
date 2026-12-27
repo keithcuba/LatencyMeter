@@ -227,6 +227,17 @@ static class Games
         return !(titleBar && IsZoomed(root));
     }
 
+    public static double RefreshRate(IntPtr hwnd)
+    {
+        var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+        if (!GetMonitorInfoEx(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), ref mi)) return 0;
+        // 0 and 1 mean "the hardware's default rate", so the real one isn't known.
+        var hdc = CreateDCW(mi.szDevice, null, null, IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return 0;
+        try { return GetDeviceCaps(hdc, VREFRESH) is > 1 and var hz ? hz : 0; }
+        finally { DeleteDC(hdc); }
+    }
+
     static string FriendlyName(string path, string exe)
     {
         try
@@ -242,7 +253,7 @@ static class Games
         return exe;
     }
 
-    static string ImagePath(uint pid)
+    public static string ImagePath(uint pid)
     {
         var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (h == IntPtr.Zero) return "";
@@ -257,12 +268,23 @@ static class Games
 
     const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, PROCESS_QUERY_INFORMATION = 0x0400, PROCESS_VM_READ = 0x0010;
     const uint LIST_MODULES_ALL = 3, GA_ROOT = 2, MONITOR_DEFAULTTONEAREST = 2;
-    const int GWL_STYLE = -16;
+    const int GWL_STYLE = -16, VREFRESH = 116;
     const long WS_CAPTION = 0x00C00000;
 
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX
+    {
+        public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoEx(IntPtr mon, ref MONITORINFOEX mi);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateDCW(string? driver, string? device, string? port, IntPtr mode);
+    [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr hdc, int index);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, uint flags, StringBuilder name, ref uint size);
@@ -305,6 +327,27 @@ sealed class GameDetector
             if (_last is not null && fg is null && !_last.Exes.Any(_running.Contains)) _last = null;
         }
     }
+
+    static uint _frontPid;
+    static string _frontExe = "";
+
+    /// <summary>
+    /// True when this game's window is in front. Cheap enough to call many times a second: the
+    /// exe name is only looked up when a different process comes to the front. Call from one thread.
+    /// </summary>
+    public static bool IsInFront(Game game)
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out uint pid);
+        if (pid != _frontPid)
+        {
+            _frontPid = pid;
+            _frontExe = Path.GetFileName(Games.ImagePath(pid));
+        }
+        return game.Exes.Contains(_frontExe, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Refresh rate in Hz of the monitor the window in front is on, or 0 if unknown.</summary>
+    public static double FrontMonitorHz() => Games.RefreshRate(GetForegroundWindow());
 
     /// <summary>The game whose window is in front right now, or null.</summary>
     public static Game? ForegroundGame()
