@@ -76,7 +76,7 @@ sealed class CaptureLog : IDisposable
             Num(s.FrameTimeStdDevMs, "0.00");
             Num(s.Low1Fps, "0.0");
             Num(s.Low01Fps, "0.0");
-            Num(s.Stutters, "0", "0.0");
+            Num(s.Stutter.Recent, "0", "0.0");
             Num(s.PcLatencyMs, "0.0");
             Num(s.RenderLatencyMs, "0.0");
             Num(s.CpuFrameMs, "0.00");

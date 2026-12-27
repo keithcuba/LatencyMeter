@@ -56,12 +56,20 @@ borderless-windowed games, not exclusive fullscreen.
 Each capture writes one file to the `logs` folder next to the exe (**Open Logs** opens it):
 | File | Contents |
 |---|---|
-| `<exe>_<time>_metrics.csv` | One row per second: Time, Elapsed_s, FPS, OnScreen_fps, FrameTime_ms, Jitter_ms, Low1_fps, Low01_fps, Stutters_10s, Dropped_pct, PCLatency_ms, RenderLatency_ms, CPUFrametime_ms, GPUFrametime_ms, GPUBusy_pct, Bottleneck, PresentMode, GPUUsage_pct |
+| `<exe>_<time>_metrics.csv` | One row per second: Time, FPS, FrameTime_ms, Jitter_ms, Low1_fps, Low01_fps, Stutters_10s, PCLatency_ms, RenderLatency_ms, CPUFrametime_ms, GPUFrametime_ms, Bottleneck, PresentMode, GPUUsage_pct. When the capture stops, an **Average** row is added right under the header (numbers averaged over the capture; Bottleneck and PresentMode show the most common value). |
 
 ## Metrics
 **Smoothness**: FPS with the frame time in ms; 1% / 0.1% lows; jitter (frame-time spread, last 10 s);
-stutters (frames over 2× the typical frame time and at least 4 ms longer, last 10 s). On-screen FPS
-and dropped frames are still written to the log.
+stutters (last 10 s); micro-stutters per second.
+
+A **stutter** is a frame that takes at least 1.8× your normal frame time (the median of the previous
+second) or 1.8× one monitor refresh, whichever is longer: 7.5 ms at 700 FPS on a 240 Hz monitor.
+- Slow frames within 100 ms of each other count as one stutter. It's **severe** if one took 50 ms or more.
+- Ten or more slow frames in a row are an FPS drop, not a stutter.
+- **Micro-stutters** are frames of at least 2× normal that stay under that limit. A steady stream of
+  them makes a game feel choppy even at high FPS.
+- Nothing is counted while the game isn't in front, for a second after you return to it, or for a
+  second after a freeze of half a second or more.
 
 **Bottleneck**: CPU frametime and GPU frametime, with bars scaled to the total frame time. The bar
 that's nearly full is what limits FPS: **GPU-bound**, **CPU-bound (core maxed)**, **CPU-bound or
@@ -71,7 +79,8 @@ in-game cap** (an in-game FPS limiter counts as CPU time), or **Frame cap / V-Sy
 frame start to pixels on screen); present mode (*Independent Flip* is the low-latency path;
 *Composed* modes add latency).
 
-**Load**: GPU usage, CPU usage, busiest core, CPU clock (average and max).
+**Load**: GPU usage, CPU usage, CPU clock (average), GPU clock max (highest graphics clock seen
+during the capture; NVIDIA GPUs, read from the driver's nvml.dll).
 
 ## Portable folder
 Everything the app uses or writes lives in the folder with the exe:
@@ -94,6 +103,8 @@ dotnet publish -c Release -o ../../dist
 ```
 This builds one self-contained `LatencyMeter.exe` (about 50 MB) with the .NET runtime built in.
 Put the PresentMon console exe in `dist/PresentMon/`.
+
+Run the tests (any OS) with `dotnet test` in `tests/LatencyMeter.Tests`.
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`): pushing a tag like
 `v1.0.0` builds the exe, bundles the latest PresentMon console build and publishes the zip.

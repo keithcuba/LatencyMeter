@@ -8,7 +8,7 @@ sealed record Snapshot(
     double FrameTimeStdDevMs, // frame pacing jitter, last 10 s
     double Low1Fps,          // last 10 s
     double Low01Fps,         // last 10 s
-    int Stutters,            // last 10 s
+    StutterStats Stutter,
     double DroppedPct,       // last 10 s
     double PcLatencyMs,
     double RenderLatencyMs,
@@ -18,7 +18,8 @@ sealed record Snapshot(
     double GpuFrameMs);      // GPU frame time: GPU work per frame (MsGPUBusy), last 1 s
 
 sealed record Summary(long Frames, double AvgFps, double Low1Fps, double Low01Fps,
-                      double DroppedPct, double AvgPcLatencyMs, double AvgRenderLatencyMs);
+                      double DroppedPct, double AvgPcLatencyMs, double AvgRenderLatencyMs,
+                      StutterStats Stutter);
 
 /// <summary>
 /// Thread-safe rolling statistics. Windows are measured in summed frame time
@@ -33,6 +34,8 @@ sealed class FrameStats
     readonly Queue<Frame> _recent = new();
     double _recentSum;
 
+    readonly StutterDetector _stutter = new();
+
     readonly List<double> _allFrameTimes = new();
     double _allSum, _pclSum, _rlSum;
     long _pclCount, _rlCount, _dropped;
@@ -46,6 +49,8 @@ sealed class FrameStats
             while (_recent.Count > 1 && _recentSum - _recent.Peek().FrameTimeMs >= RecentWindowMs)
                 _recentSum -= _recent.Dequeue().FrameTimeMs;
 
+            _stutter.Add(f.FrameTimeMs, f.Displayed);
+
             _allFrameTimes.Add(f.FrameTimeMs);
             _allSum += f.FrameTimeMs;
             if (!f.Displayed) _dropped++;
@@ -55,6 +60,12 @@ sealed class FrameStats
         }
     }
 
+    /// <summary>Refresh rate of the monitor the game is on (sets the stutter limit).</summary>
+    public void SetRefreshRate(double hz) { lock (_lock) _stutter.SetRefreshRate(hz); }
+
+    /// <summary>Whether the game is in front. Stutters aren't counted while it isn't.</summary>
+    public void SetGameInFront(bool inFront) { lock (_lock) _stutter.SetActive(inFront); }
+
     /// <summary>CPU frame start -> pixels on screen. The best latency proxy when a game has no Reflex markers.</summary>
     static double RenderLatency(Frame f) =>
         f.Displayed ? f.CpuBusyMs + f.UntilDisplayedMs : double.NaN;
@@ -63,14 +74,16 @@ sealed class FrameStats
     {
         Frame[] r;
         long frames;
+        StutterStats stutter;
         lock (_lock)
         {
+            stutter = _stutter.Stats();
             r = _recent.ToArray();
             frames = _allFrameTimes.Count;
         }
         if (r.Length == 0)
             return new Snapshot(frames, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN,
-                                0, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN);
+                                stutter, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN);
 
         // Last 1 s.
         double sum = 0, pclSum = 0, rlSum = 0, gpuBusy = 0, gpuFt = 0, cpuBusy = 0, cpuFt = 0;
@@ -103,9 +116,6 @@ sealed class FrameStats
         double var = 0;
         foreach (var x in ft) var += (x - mean) * (x - mean);
         Array.Sort(ft);
-        double median = ft[ft.Length / 2];
-        int stutters = 0;
-        foreach (var x in ft) if (IsStutter(x, median)) stutters++;
 
         return new Snapshot(
             frames,
@@ -115,7 +125,7 @@ sealed class FrameStats
             Math.Sqrt(var / r.Length),
             PercentileFps(ft, 0.99),
             PercentileFps(ft, 0.999),
-            stutters,
+            stutter,
             dropped * 100.0 / r.Length,
             pclN > 0 ? pclSum / pclN : double.NaN,
             rlN > 0 ? rlSum / rlN : double.NaN,
@@ -124,9 +134,6 @@ sealed class FrameStats
             cpuN > 0 ? cpuBusy / cpuN : double.NaN,
             gpuN > 0 ? gpuBusy / gpuN : double.NaN);
     }
-
-    /// <summary>A frame that took over twice the typical frame time, and at least 4 ms longer.</summary>
-    static bool IsStutter(double ft, double median) => ft > 2 * median && ft - median > 4;
 
     public Summary Summary()
     {
@@ -143,7 +150,8 @@ sealed class FrameStats
                 PercentileFps(all, 0.999),
                 n > 0 ? _dropped * 100.0 / n : double.NaN,
                 _pclCount > 0 ? _pclSum / _pclCount : double.NaN,
-                _rlCount > 0 ? _rlSum / _rlCount : double.NaN);
+                _rlCount > 0 ? _rlSum / _rlCount : double.NaN,
+                _stutter.Stats());
         }
     }
 

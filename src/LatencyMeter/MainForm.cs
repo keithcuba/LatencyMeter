@@ -49,6 +49,7 @@ sealed class MainForm : Form
     volatile string _lastMessage = "";
     volatile bool _stopping;
     double _peakGpuMHz;
+    long _frontCheckedAt;
 
     public MainForm()
     {
@@ -284,6 +285,7 @@ sealed class MainForm : Form
         _lastMessage = "";
         _stopping = false;
         _peakGpuMHz = 0;
+        _frontCheckedAt = 0;
 
         var psi = new ProcessStartInfo(_pmPath)
         {
@@ -341,6 +343,7 @@ sealed class MainForm : Form
         {
             if (_parser.TryParse(line, out var f))
             {
+                CheckGameInFront();
                 _data.Add(f);
             }
             return;
@@ -348,6 +351,15 @@ sealed class MainForm : Form
         _parser.TryParse(line, out _);
         if (_parser.HasHeader) return;
         if (!string.IsNullOrWhiteSpace(line)) _lastMessage = line.Trim();
+    }
+
+    /// <summary>Ten times a second while frames arrive, so alt-tabbing isn't counted as stutter.</summary>
+    void CheckGameInFront()
+    {
+        long now = Environment.TickCount64;
+        if (now - _frontCheckedAt < 100 || _target is not { } game) return;
+        _frontCheckedAt = now;
+        _data.SetGameInFront(GameDetector.IsInFront(game));
     }
 
     void OnPresentMonExited(Process pm)
@@ -432,6 +444,9 @@ sealed class MainForm : Form
         // Polls once a second: foreground check and running-process scan.
         _detector.Update(refreshRunning: true);
 
+        if (_pm is not null && _target is { } target && GameDetector.ForegroundGame() is { } front && front.Exes.Intersect(target.Exes, StringComparer.OrdinalIgnoreCase).Any())
+            _data.SetRefreshRate(GameDetector.FrontMonitorHz());
+
         var s = _data.Snapshot();
         var sys = _sys.Latest;
         string name = _target?.Name ?? "";
@@ -462,7 +477,10 @@ sealed class MainForm : Form
             Add(new("1% low", Fmt(s.Low1Fps, "0.0") + " fps"));
             Add(new("0.1% low", Fmt(s.Low01Fps, "0.0") + " fps"), false);
             Add(new("Jitter", "± " + Fmt(s.FrameTimeStdDevMs, "0.00") + " ms"), false);
-            Add(new("Stutters (10 s)", s.Stutters.ToString(), ValueColor: s.Stutters > 0 ? Theme.BadText : null));
+            var st = s.Stutter;
+            Add(new("Stutters (10 s)", st.RecentSevere > 0 ? $"{st.Recent}  ({st.RecentSevere} severe)" : st.Recent.ToString(),
+                ValueColor: st.Recent > 0 ? Theme.BadText : null));
+            Add(new("Micro-stutters", Fmt(st.MicroPerSecond, "0") + " /s"), false);
 
             // The only bars: CPU and GPU frame time, scaled to the total frame time, so the
             // longer one (red) is the bottleneck and the gap between them is easy to see.
@@ -542,6 +560,10 @@ sealed class MainForm : Form
         var t = $"{x.Frames:N0} frames · avg {x.AvgFps:0.0} fps · 1% low {x.Low1Fps:0.0}";
         if (!double.IsNaN(x.AvgPcLatencyMs)) t += $" · PC Latency {x.AvgPcLatencyMs:0.0} ms";
         else if (!double.IsNaN(x.AvgRenderLatencyMs)) t += $" · render latency {x.AvgRenderLatencyMs:0.0} ms";
+        var st = x.Stutter;
+        t += $" · {st.Total} stutter{(st.Total == 1 ? "" : "s")}";
+        if (st.TotalSevere > 0) t += $" ({st.TotalSevere} severe)";
+        if (st.TotalFpsDrops > 0) t += $" · {st.TotalFpsDrops} FPS drop{(st.TotalFpsDrops == 1 ? "" : "s")}";
         return t + " · saved to logs";
     }
 
