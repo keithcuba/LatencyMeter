@@ -31,7 +31,8 @@ sealed class MainForm : Form
     readonly Label _sideNote = new() { Dock = DockStyle.Fill };
 
     // Stats (right)
-    readonly StatsPanel _ladder = new() { Dock = DockStyle.Fill };
+    // Big text like FrameView: rows grow to fill the window, up to 64 px each.
+    readonly StatsPanel _ladder = new(rowHeight: 64, fitToHeight: true, minRowHeight: 28) { Dock = DockStyle.Fill };
 
     readonly Label _statusBar = new() { Dock = DockStyle.Bottom, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
     readonly OverlayForm _overlay = new();
@@ -47,7 +48,7 @@ sealed class MainForm : Form
     Game? _target;
     volatile string _lastMessage = "";
     volatile bool _stopping;
-    double _peakFps, _peakGHz;
+    double _peakGpuMHz;
 
     public MainForm()
     {
@@ -56,7 +57,7 @@ sealed class MainForm : Form
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = new Font("Segoe UI", 9f);
-        ClientSize = new Size(S(780), S(720));
+        ClientSize = new Size(S(1000), S(860));
         MinimumSize = new Size(S(720), S(700));
         Padding = new Padding(S(12), S(10), S(12), S(4));
 
@@ -282,7 +283,7 @@ sealed class MainForm : Form
         _parser = new CsvFrameParser();
         _lastMessage = "";
         _stopping = false;
-        _peakFps = 0;
+        _peakGpuMHz = 0;
 
         var psi = new ProcessStartInfo(_pmPath)
         {
@@ -451,32 +452,35 @@ sealed class MainForm : Form
     {
         var rows = new List<StatRow>();
         bool have = s.Frames > 0;
-        if (have && s.Fps > _peakFps) _peakFps = s.Fps;
-        if (sys is not null && sys.MaxGHz > _peakGHz) _peakGHz = sys.MaxGHz;
+        if (sys is not null && sys.GpuMHz > _peakGpuMHz) _peakGpuMHz = sys.GpuMHz;
         void Add(StatRow r, bool inCompact = true) { if (!compact || inCompact) rows.Add(r); }
 
         if (have)
         {
             Add(new("SMOOTHNESS", Header: true), false);
-            Add(new("FPS", $"{Fmt(s.Fps, "0.0")}  ({Fmt(s.FrameTimeMs, "0.00")} ms)", Ratio(s.Fps, _peakFps)));
-            Add(new("1% low", Fmt(s.Low1Fps, "0.0") + " fps", Ratio(s.Low1Fps, s.Fps)));
-            Add(new("0.1% low", Fmt(s.Low01Fps, "0.0") + " fps", Ratio(s.Low01Fps, s.Fps)), false);
-            Add(new("Jitter", "± " + Fmt(s.FrameTimeStdDevMs, "0.00") + " ms", Ratio(s.FrameTimeStdDevMs, s.FrameTimeMs)), false);
-            Add(new("Stutters (10 s)", s.Stutters.ToString(), Ratio(s.Stutters, 20), ValueColor: s.Stutters > 0 ? Theme.BadText : null));
+            Add(new("FPS", $"{Fmt(s.Fps, "0.0")}  ({Fmt(s.FrameTimeMs, "0.00")} ms)"));
+            Add(new("1% low", Fmt(s.Low1Fps, "0.0") + " fps"));
+            Add(new("0.1% low", Fmt(s.Low01Fps, "0.0") + " fps"), false);
+            Add(new("Jitter", "± " + Fmt(s.FrameTimeStdDevMs, "0.00") + " ms"), false);
+            Add(new("Stutters (10 s)", s.Stutters.ToString(), ValueColor: s.Stutters > 0 ? Theme.BadText : null));
 
-            // Bars are scaled to the total frame time: the one that's (nearly) full is the bottleneck.
+            // The only bars: CPU and GPU frame time, scaled to the total frame time, so the
+            // longer one (red) is the bottleneck and the gap between them is easy to see.
             var limiter = Limiter(s, sys);
+            bool cpuLonger = !(s.GpuFrameMs > s.CpuFrameMs);
             Add(new("BOTTLENECK", Header: true, Value: limiter), false);
             Add(new("Bottleneck", limiter, ValueColor: Theme.Red), compact);
-            Add(new("CPU frametime", Fmt(s.CpuFrameMs, "0.00") + " ms", Ratio(s.CpuFrameMs, s.FrameTimeMs)));
-            Add(new("GPU frametime", Fmt(s.GpuFrameMs, "0.00") + " ms", Ratio(s.GpuFrameMs, s.FrameTimeMs)));
+            Add(new("CPU frametime", Fmt(s.CpuFrameMs, "0.00") + " ms", Ratio(s.CpuFrameMs, s.FrameTimeMs),
+                BarColor: cpuLonger ? Theme.Red : Theme.BarGray));
+            Add(new("GPU frametime", Fmt(s.GpuFrameMs, "0.00") + " ms", Ratio(s.GpuFrameMs, s.FrameTimeMs),
+                BarColor: cpuLonger ? Theme.BarGray : Theme.Red));
 
             Add(new("LATENCY", Header: true), false);
             if (!double.IsNaN(s.PcLatencyMs))
-                Add(new("PC Latency", Fmt(s.PcLatencyMs, "0.0") + " ms", Ratio(s.PcLatencyMs, 50)));
+                Add(new("PC Latency", Fmt(s.PcLatencyMs, "0.0") + " ms"));
             else
                 Add(new("PC Latency", "n/a (enable Reflex in the game)", ValueColor: Theme.Muted), false);
-            Add(new("Render latency", Fmt(s.RenderLatencyMs, "0.0") + " ms", Ratio(s.RenderLatencyMs, 50)), compact && double.IsNaN(s.PcLatencyMs));
+            Add(new("Render latency", Fmt(s.RenderLatencyMs, "0.0") + " ms"), compact && double.IsNaN(s.PcLatencyMs));
             var mode = _parser.PresentMode;
             Add(new("Present mode", Shorten(mode),
                 ValueColor: mode.StartsWith("Hardware:", StringComparison.Ordinal) ? Theme.Text : mode.Length > 0 ? Theme.Red : null), false);
@@ -491,11 +495,12 @@ sealed class MainForm : Form
 
         if (sys is not null)
         {
-            Add(new("GPU usage", Fmt(sys.GpuUsagePct, "0") + " %", Ratio(sys.GpuUsagePct, 100)));
-            Add(new("CPU usage", Fmt(sys.CpuUsagePct, "0") + " %", Ratio(sys.CpuUsagePct, 100)));
-            Add(new("Busiest core", Fmt(sys.BusiestCorePct, "0") + " %", Ratio(sys.BusiestCorePct, 100)), false);
-            Add(new("CPU clock", $"{Fmt(sys.AvgGHz, "0.00")} GHz", Ratio(sys.AvgGHz, _peakGHz)));
-            Add(new("CPU clock max", $"{Fmt(sys.MaxGHz, "0.00")} GHz", Ratio(sys.MaxGHz, _peakGHz)), false);
+            Add(new("GPU usage", Fmt(sys.GpuUsagePct, "0") + " %"));
+            Add(new("CPU usage", Fmt(sys.CpuUsagePct, "0") + " %"));
+            Add(new("CPU clock", $"{Fmt(sys.AvgGHz, "0.00")} GHz"));
+            // Highest GPU graphics clock seen during this capture (NVIDIA only).
+            Add(new("GPU clock max", _peakGpuMHz > 0 ? $"{_peakGpuMHz:0} MHz" : "n/a",
+                ValueColor: _peakGpuMHz > 0 ? null : Theme.Muted), false);
         }
         else
         {

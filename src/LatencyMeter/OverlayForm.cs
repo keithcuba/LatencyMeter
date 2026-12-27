@@ -5,7 +5,7 @@ namespace LatencyMeter;
 /// <summary>Small always-on-top stats list that never takes focus from the game.</summary>
 sealed class OverlayForm : Form
 {
-    readonly StatsPanel _panel = new() { Dock = DockStyle.Fill };
+    readonly StatsPanel _panel = new(rowHeight: 34) { Dock = DockStyle.Fill };
 
     public OverlayForm()
     {
@@ -35,7 +35,7 @@ sealed class OverlayForm : Form
     public void SetRows(string title, IReadOnlyList<StatRow> rows)
     {
         _panel.SetRows(title, rows);
-        var want = new Size(Math.Max(LogicalToDeviceUnits(280), _panel.PreferredWidthFor(rows)), _panel.PreferredHeightFor(rows.Count));
+        var want = new Size(Math.Max(LogicalToDeviceUnits(300), _panel.PreferredWidthFor(rows)), _panel.PreferredHeightFor(rows));
         if (ClientSize != want) ClientSize = want;
     }
 
